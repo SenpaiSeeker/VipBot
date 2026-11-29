@@ -219,8 +219,12 @@ async def expiration_checker_method():
                 log.debug(f"Masa aktif bot {bot_id} habis. Mengaktifkan block mode...")
                 try:
                     await set_purchase_block(manager.db, bot_id, True)
+                    await manager.db.setVars(bot_id, "notif_new_user", False)
                 except Exception as e:
-                    log.error(f"Gagal mengaktifkan block mode untuk bot {bot_id}: {e}")
+                    log.error(
+                        f"Gagal menonaktifkan block/notifikasi pengguna baru "
+                        f"untuk bot {bot_id}: {e}"
+                    )
                     continue
 
                 await manager.db.removeVars(bot_id, "bot_expiration_date")
@@ -235,6 +239,7 @@ async def expiration_checker_method():
                         ["Bot", f"**{bot_name}**"],
                         ["Status", "Masa aktif habis"],
                         ["Aksi", "Mode block ON, bot tidak dihentikan"],
+                        ["Notifikasi", "Pengguna baru OFF"],
                         ["Masa Aktif", "Belum diatur"],
                     ]
                     expired_message = (
@@ -252,8 +257,8 @@ async def expiration_checker_method():
                     )
 
                 log.warning(
-                    f"Bot {bot_id} kedaluwarsa: block mode ON, bot tidak "
-                    "dihentikan, masa aktif direset."
+                    f"Bot {bot_id} kedaluwarsa: block mode ON, notifikasi "
+                    "pengguna baru OFF, bot tidak dihentikan, masa aktif direset."
                 )
                 continue
 
