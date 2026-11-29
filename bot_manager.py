@@ -238,9 +238,6 @@ async def expiration_checker_method():
                     rows = [
                         ["Bot", f"**{bot_name}**"],
                         ["Status", "Masa aktif habis"],
-                        ["Aksi", "Mode block ON, bot tidak dihentikan"],
-                        ["Notifikasi", "Pengguna baru OFF"],
-                        ["Masa Aktif", "Belum diatur"],
                     ]
                     expired_message = (
                         f"{main_client.ns.emoji.md('cross_mark')} **Masa Aktif "
