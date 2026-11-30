@@ -157,6 +157,8 @@ async def _build_detail(client, bot_id, page):
     owner_text = await _resolve_owner_text(client, owner_id)
     expiry_text, _ = await _expiry_info(client, bot_id)
     block_mode = bool(await client.db.getVars(bot_id, "purchase_block") or False)
+    notif_raw = await client.db.getVars(bot_id, "notif_new_user")
+    notif_enabled = True if notif_raw is None else bool(notif_raw)
     stats = await _collect_stats(client, bot_id)
 
     rows = [
@@ -165,6 +167,7 @@ async def _build_detail(client, bot_id, page):
         ["Username", bot_username],
         ["Status Koneksi", status],
         ["Block Mode", "ON" if block_mode else "OFF"],
+        ["Notif Pengguna Baru", "ON" if notif_enabled else "OFF"],
         ["Pemilik", owner_text],
         ["Masa Aktif", expiry_text],
         ["Pengguna", f"`{stats['users']}`"],
@@ -184,6 +187,7 @@ async def _build_detail(client, bot_id, page):
 
     restart_text = "🔄 Restart Bot" if status == "Online" else "▶️ Start Bot"
     block_text = "🔓 Matikan Block" if block_mode else "🔒 Aktifkan Block"
+    notif_text = "🔕 Matikan Notifikasi" if notif_enabled else "🔔 Aktifkan Notifikasi"
 
     layout = [
         [
@@ -202,39 +206,45 @@ async def _build_detail(client, bot_id, page):
         ],
         [
             {
+                "text": notif_text,
+                "callback_data": f"allbots_toggle_notif_{bot_id}_{page}",
+                "style": "red" if notif_enabled else "green",
+                "emoji": client.ns.emoji.id("cross_mark" if notif_enabled else "bell"),
+            },
+            {
                 "text": "📊 Ringkasan Performa",
                 "callback_data": f"allbots_stats_{bot_id}_{page}",
                 "style": "blue",
                 "emoji": client.ns.emoji.id("chart_bar"),
             },
+        ],
+        [
             {
                 "text": "✉️ Kirim Pesan ke Owner",
                 "callback_data": f"allbots_message_owner_{bot_id}_{page}",
                 "style": "blue",
                 "emoji": client.ns.emoji.id("envelope"),
             },
-        ],
-        [
             {
                 "text": "🗑️ Hapus Bot",
                 "callback_data": f"allbots_confirm_delete_{bot_id}_{page}",
                 "style": "red",
                 "emoji": client.ns.emoji.id("minus"),
             },
+        ],
+        [
             {
                 "text": "🗓️ Kelola Masa Aktif",
                 "callback_data": f"allbots_duration_{bot_id}_{page}",
                 "style": "blue",
                 "emoji": client.ns.emoji.id("calendar"),
             },
-        ],
-        [
             {
                 "text": "🔙 Kembali ke Daftar",
                 "callback_data": f"allbots_back_{page}",
                 "style": "blue",
                 "emoji": client.ns.emoji.id("back_arrow"),
-            }
+            },
         ],
     ]
 
@@ -427,6 +437,33 @@ async def allbots_toggle_block_callback(client, callback_query):
     await _show_detail(client, callback_query, bot_id, page)
 
 
+async def allbots_toggle_notif_callback(client, callback_query):
+    if callback_query.from_user.id != client.owner_id:
+        return
+    bot_id = int(callback_query.matches[0].group(1))
+    page = int(callback_query.matches[0].group(2))
+
+    current_raw = await client.db.getVars(bot_id, "notif_new_user")
+    current = True if current_raw is None else bool(current_raw)
+    try:
+        await client.db.setVars(bot_id, "notif_new_user", not current)
+    except Exception as e:
+        return await callback_query.answer(
+            f"Gagal mengubah notifikasi pengguna baru: {e}",
+            show_alert=True,
+        )
+
+    invalidate_page_cache(page)
+    try:
+        await callback_query.answer(
+            f"Notifikasi pengguna baru {'OFF' if current else 'ON'}.",
+            show_alert=True,
+        )
+    except Exception:
+        pass
+    await _show_detail(client, callback_query, bot_id, page)
+
+
 async def allbots_message_owner_callback(client, callback_query):
     if callback_query.from_user.id != client.owner_id:
         return
@@ -519,6 +556,9 @@ class AllBotsDetail(Modules):
         self.client.on_callback_query(
             filters.regex("^allbots_toggle_block_(\\d+)_(\\d+)")
         )(self.handle(allbots_toggle_block_callback))
+        self.client.on_callback_query(
+            filters.regex("^allbots_toggle_notif_(\\d+)_(\\d+)")
+        )(self.handle(allbots_toggle_notif_callback))
         self.client.on_callback_query(
             filters.regex("^allbots_message_owner_(\\d+)_(\\d+)")
         )(self.handle(allbots_message_owner_callback))
