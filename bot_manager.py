@@ -107,13 +107,6 @@ class BotManager:
                 f"Bot {client.me.first_name} (ID: {client.me.id}) berhasil diaktifkan."
             )
         except Exception as e:
-            error_str = str(e).upper()
-            common_errors = [
-                "USER_DEACTIVATED_BAN",
-                "BOT_TOKEN_INVALID",
-                "ACCESS_TOKEN_EXPIRED",
-            ]
-
             log.print(f"{log.RED}Gagal memulai bot {bot_id}: {e}")
             if isinstance(e, pyrogram.errors.FloodWait):
                 wait = int(getattr(e, "value", 0) or 0)
@@ -122,8 +115,17 @@ class BotManager:
                     f"{log.RED}Bot {bot_id} kena FloodWait {wait}s, start dijeda."
                 )
                 return
-            if any(err in error_str for err in common_errors):
-                await self.db.removeBot(bot_id)
+            if _is_watchdog_auth_error(e):
+                try:
+                    await self.db.removeBot(bot_id)
+                except Exception as db_e:
+                    log.error(f"Gagal menghapus bot {bot_id}: {db_e}")
+                await _notify_bot_removed(
+                    self,
+                    bot_id,
+                    f"ID {bot_id}",
+                    _watchdog_auth_label(e),
+                )
                 log.debug(
                     f"Data bot {bot_id} dihapus karena token tidak valid/terblokir."
                 )
@@ -491,6 +493,7 @@ _WATCHDOG_AUTH_ERRORS = (
     pyrogram.errors.SessionRevoked,
     pyrogram.errors.AuthKeyInvalid,
     pyrogram.errors.AuthKeyUnregistered,
+    pyrogram.errors.UserDeactivated,
     pyrogram.errors.UserDeactivatedBan,
     pyrogram.errors.AccessTokenExpired,
     pyrogram.errors.AccessTokenInvalid,
@@ -500,10 +503,62 @@ _WATCHDOG_AUTH_LABELS = {
     "SessionRevoked": "Sesi dicabut (SESSION_REVOKED)",
     "AuthKeyInvalid": "Sesi tidak valid",
     "AuthKeyUnregistered": "Sesi tidak terdaftar",
+    "UserDeactivated": "Bot dinonaktifkan/dihapus",
     "UserDeactivatedBan": "Akun dibanned",
     "AccessTokenExpired": "Token kedaluwarsa",
     "AccessTokenInvalid": "Token tidak valid",
 }
+
+_WATCHDOG_AUTH_STRINGS = (
+    "USER_DEACTIVATED",
+    "BOT_TOKEN_INVALID",
+    "ACCESS_TOKEN_EXPIRED",
+    "ACCESS_TOKEN_INVALID",
+    "AUTH_KEY_INVALID",
+    "AUTH_KEY_UNREGISTERED",
+    "SESSION_REVOKED",
+)
+
+
+def _watchdog_auth_label(exc):
+    return _WATCHDOG_AUTH_LABELS.get(type(exc).__name__, "Token/sesi tidak valid")
+
+
+def _is_watchdog_auth_error(exc):
+    if isinstance(exc, _WATCHDOG_AUTH_ERRORS):
+        return True
+    error_str = str(exc).upper()
+    return any(err in error_str for err in _WATCHDOG_AUTH_STRINGS)
+
+
+async def _notify_bot_removed(manager, bot_id, bot_name, label):
+    main_client = manager.main_bot_client
+    if not main_client:
+        return
+    try:
+        owner_id = await manager.db.getVars(bot_id, "owner_id")
+    except Exception:
+        owner_id = None
+    owner_text = f"`{owner_id}`" if owner_id else "Tidak diketahui"
+    rows = [
+        ["Bot", f"**{bot_name}** (`{bot_id}`)"],
+        ["Penyebab", label],
+        ["Aksi", "Bot dihentikan & dikeluarkan dari daftar (data bot disimpan)"],
+        ["Owner", owner_text],
+        ["Saran", "Login ulang dengan token baru via `/login`"],
+    ]
+    notif_text = (
+        f"{main_client.ns.emoji.md('shield')} **Watchdog: Bot Dihapus "
+        "Otomatis**\n\n"
+        f"{main_client.ns.table.md(['Info', 'Nilai'], rows)}"
+    )
+    try:
+        await main_client.send_rich_message(
+            manager.owner_id,
+            InputRichMessage(markdown=notif_text),
+        )
+    except Exception as e:
+        log.error(f"Watchdog: gagal mengirim notifikasi hapus bot {bot_id}: {e}")
 
 
 async def watchdog_token_checker():
@@ -513,8 +568,7 @@ async def watchdog_token_checker():
         log.warning("BotManager belum diinisialisasi. Melewati pemeriksaan.")
         return
 
-    main_client = manager.main_bot_client
-    if not main_client:
+    if not manager.main_bot_client:
         return
 
     for bot_id, bot_client in list(manager.running_bots.items()):
@@ -522,18 +576,14 @@ async def watchdog_token_checker():
             continue
         try:
             await bot_client.get_me()
-        except _WATCHDOG_AUTH_ERRORS as e:
-            label = _WATCHDOG_AUTH_LABELS.get(
-                type(e).__name__, "Token/sesi tidak valid"
-            )
+        except Exception as e:
+            if not _is_watchdog_auth_error(e):
+                continue
+            label = _watchdog_auth_label(e)
             try:
                 bot_name = bot_client.me.first_name if bot_client.me else f"ID {bot_id}"
             except Exception:
                 bot_name = f"ID {bot_id}"
-            try:
-                owner_id = await manager.db.getVars(bot_id, "owner_id")
-            except Exception:
-                owner_id = None
 
             log.print(
                 f"{log.RED}Watchdog: bot {bot_id} ({bot_name}) {label}, menghapus..."
@@ -542,28 +592,8 @@ async def watchdog_token_checker():
                 await manager.stop_bot(bot_id)
             except Exception:
                 pass
-
             try:
-                owner_text = f"`{owner_id}`" if owner_id else "Tidak diketahui"
-                rows = [
-                    ["Bot", f"**{bot_name}** (`{bot_id}`)"],
-                    ["Penyebab", label],
-                    ["Aksi", "Bot dihentikan (data bot disimpan)"],
-                    ["Owner", owner_text],
-                    ["Saran", "Login ulang dengan token baru via `/login`"],
-                ]
-                notif_text = (
-                    f"{main_client.ns.emoji.md('shield')} **Watchdog: Bot Dihapus "
-                    "Otomatis**\n\n"
-                    f"{main_client.ns.table.md(['Info', 'Nilai'], rows)}"
-                )
-                await main_client.send_rich_message(
-                    manager.owner_id,
-                    InputRichMessage(markdown=notif_text),
-                )
-            except Exception as notif_e:
-                log.error(
-                    f"Watchdog: gagal mengirim notifikasi hapus bot {bot_id}: {notif_e}"
-                )
-        except Exception:
-            continue
+                await manager.db.removeBot(bot_id)
+            except Exception as db_e:
+                log.error(f"Watchdog: gagal menghapus bot {bot_id}: {db_e}")
+            await _notify_bot_removed(manager, bot_id, bot_name, label)
